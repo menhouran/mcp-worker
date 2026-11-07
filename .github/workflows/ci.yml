@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# 同一分支的新推送取消旧的未完成运行
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: build / vet / test (Go ${{ matrix.go }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # go.mod 声明 1.27.4
+        go: ["1.27.4"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+          cache: true
+
+      - name: gofmt (应无输出)
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "::error::gofmt 需要格式化以下文件："
+            echo "$out"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./...
+
+      - name: 覆盖率
+        # 只统计核心包：cmd/ 下是评测 CLI（liveeval/qualityeval 等），不是服务本体，
+        # 计入总覆盖率会把数字拉到 40% 左右，失去参考意义。
+        run: |
+          go test -coverprofile=cover.out ./internal/mcpserver
+          go tool cover -func=cover.out | tail -1
+          go tool cover -html=cover.out -o cover.html
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            cover.out
+            cover.html
+          if-no-files-found: ignore
+
+  prose:
+    name: 注释规范
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # 规则以测试形式存在，不依赖本机配置与第三方样式包。
+      - name: Test
+        run: go test -run 'TestComment|TestNoRationale' ./internal/mcpserver
+
+  wasm:
+    name: wasm 产物
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+          cache: true
+
+      - name: 构建 js/wasm
+        run: GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o app.wasm .
+
+      - name: 体积报告
+        run: |
+          sz=$(stat -c %s app.wasm)
+          echo "app.wasm = $sz bytes ($(awk "BEGIN{printf \"%.2f\", $sz/1048576}") MiB)"
+          # Workers 包体上限为未压缩 64 MiB；冷启动 1s、isolate 内存 128 MB 为其余约束
+          if [ "$sz" -gt 67108864 ]; then
+            echo "::error::app.wasm 超过 64 MiB，无法部署"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-wasm
+          path: app.wasm
+          if-no-files-found: error

@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag（如 v1.0.0）"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 构建产物并发布
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+          cache: true
+
+      - name: 校验 tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: gofmt / vet / test
+        run: |
+          test -z "$(gofmt -l .)" || { echo "gofmt 未通过"; exit 1; }
+          go vet ./...
+          go test ./...
+
+      - name: 构建 wasm
+        run: GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o app.wasm .
+
+      - name: 体积
+        run: |
+          sz=$(stat -c %s app.wasm)
+          echo "app.wasm = $sz bytes"
+          awk -v s="$sz" 'BEGIN{printf "%.2f MiB\n", s/1048576}'
+
+      - name: 生成校验和
+        run: sha256sum app.wasm > app.wasm.sha256
+
+      - name: 发布 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          files: |
+            app.wasm
+            app.wasm.sha256
+          generate_release_notes: true
+          body: |
+            ## 构建产物
+
+            `app.wasm` 由 `GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w"` 产出。
+
+            部署（需要 Cloudflare 账号与 `wrangler.jsonc`）：
+
+            ```sh
+            npx wrangler deploy --config wrangler.jsonc
+            ```
+
+            本地构建请用 `pwsh -NoProfile -File ./build.ps1`（会生成 `worker.mjs` 并内联 Go 运行时）。

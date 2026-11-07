@@ -1,0 +1,461 @@
+[
+  {
+    "name": "exa_web_search",
+    "description": "Search the web for any topic and get clean, ready-to-use content.\n\nBest for: finding current information, news, facts, people, companies, or answering questions about any topic. Returns: clean text content from the top search results.\n\nQuery tips: describe the ideal page, not keywords. 'blog post comparing React and Vue performance' not 'React vs Vue'. Use category people or company to search LinkedIn profiles or company pages respectively. If the highlights are insufficient, follow up with web_fetch on the best URLs.\n\nReturns result entries with highlights rather than an AI-generated answer; use web_search when you need the conclusion.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "The query string for the search. Describe the ideal page rather than stacking keywords."
+        },
+        "objective": {
+          "type": "string",
+          "default": null,
+          "description": "Goal for this search turn; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them. The broader goal the search serves, beyond the query itself. Default null."
+        },
+        "numResults": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 10,
+          "description": "Number of results to return. Limits vary by search type. The maximum public limit is 100 results; contact support@exa.ai to discuss higher limits."
+        },
+        "moderation": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable content moderation to filter unsafe content from search results. Default false, as upstream: filtering drops results, and judging relevance is the caller's job."
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "lite",
+            "auto"
+          ],
+          "default": "lite",
+          "description": "The search mode to use. This server defaults to lite. auto is upstream's default: a balanced mode that optimizes for both quality and speed and is recommended for most applications. lite is low-cost, low-latency search for real-time and interactive experiences; it serves content directly from Exa's regularly refreshed search index, without fetching pages at query time, so freshness options that require live fetching are not supported and a request that sets a parameter outside its accepted set is rejected. deep, deep-lite and deep-reasoning are refused: they cost $12–15 per 1,000 requests against lite's $4, and answer synthesis belongs to web_search."
+        },
+        "startPublishedDate": {
+          "default": null,
+          "type": "string",
+          "description": "Only links with a published date after this will be returned. Must be specified in ISO 8601 format. Not a cache-freshness control: use maxAgeHours on web_fetch for that. Not supported with category company or people."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "company",
+            "publication",
+            "news",
+            "personal site",
+            "financial report",
+            "people"
+          ],
+          "x-exa-enum-open": true,
+          "default": null,
+          "description": "A data category to focus on. Other strings are accepted and used as category hints. people and company return higher-quality people profiles and company pages. publication returns scholarly publications such as research papers, preprints, and journal articles, with metadata like authors, venue, and citations. company and people do not support startPublishedDate or endPublishedDate, and people also does not support excludeDomains. Requests that set an unsupported filter return a 400 error."
+        },
+        "excludeDomains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": null,
+          "description": "List of domains or domain paths to exclude from search results. Each entry can be a hostname (for example, example.com), a hostname with a path prefix (for example, example.com/docs), or a wildcard subdomain (for example, *.example.com). If specified, no results will be returned from the matching domains or paths. Use this parameter for domain or path filtering instead of adding a site: operator to the query."
+        },
+        "includeDomains": {
+          "default": null,
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of domains or domain paths to include in the search. Each entry can be a hostname (for example, example.com), a hostname with a path prefix (for example, example.com/docs), or a wildcard subdomain (for example, *.example.com). If specified, results will only come from the matching domains or paths. Use this parameter for domain or path filtering instead of adding a site: operator to the query."
+        },
+        "endPublishedDate": {
+          "type": "string",
+          "default": null,
+          "description": "Only links with a published date before this will be returned. Must be specified in ISO 8601 format. Combine with startPublishedDate for a window. Not a cache-freshness control: use maxAgeHours on web_fetch for that. Not supported with category company or people."
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "x-retired": "No"
+  },
+  {
+    "name": "web_search",
+    "description": "Answer a question directly with a cited summary, then the citation list.\n\nReturns a paraphrase, not the source text, about 1.3–3.0 KB. Open a citation with web_fetch to check it against the original. One question per call.\n\nUse it when you need the conclusion, not a list of pages; for pages use exa_web_search, and for verbatim values (constants, version numbers, dates, API field names) open the source with web_fetch.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Natural-language question or instructions for the request. One question per call."
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "x-retired": "No"
+  },
+  {
+    "name": "keenable_web_search",
+    "description": "Search the web and return ranked results with URLs, titles, and snippets.\n\nThe index is semantic: describe the page you want in plain language rather than stacking keywords. Operators are a quoted phrase for exact wording, site: for one or more sites, and - to drop a word, phrase or site. Each result carries published_at and acquired_at. Results are snippets; call web_fetch for the full text of a page.\n\nRuns on Keenable's index and ranks results by query and objective together. Keyless calls share one per-IP limit with all other traffic from that address (1,000 per hour, 10 RPS), so another tenant on the same address can cause a 429 with no spare key to fall back to; switch to exa_web_search if that happens.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "The search query. The index is semantic, so describe the page you want in plain language rather than stacking keywords. Operators: a quoted phrase for exact wording, site: for one or more sites, - to drop a word, phrase or site."
+        },
+        "max_results": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 10,
+          "description": "How many results to return, 1 to 50. Fewer come back if fewer pages match or results are dropped by an exclude filter. Search returns one page and has no pagination: narrow the query or send another query."
+        },
+        "snippet_max_length": {
+          "type": "integer",
+          "minimum": 180,
+          "maximum": 10000,
+          "default": 1000,
+          "description": "The most characters of page text to return in each result's snippet, 180 to 10000. Upstream has no default and snippets otherwise run to several thousand characters."
+        },
+        "exclude_domains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": null,
+          "description": "Never return results from these hosts. Each entry is a host name such as pinterest.com, and it also excludes every subdomain. To exclude a whole public suffix, write it with a leading dot: .gov. Up to 1,000 distinct entries; an entry that is not a readable host, such as a path or a wildcard, returns a 400. Default null = exclude nothing."
+        },
+        "published_after": {
+          "default": null,
+          "type": "string",
+          "description": "Keep pages published at or after this point. This is the filter for recent results. If you set it, the results leave out pages with no known publish date. Takes a date (2026-01-01), a timestamp, or a relative delta such as 7d. Default null = no date filter."
+        },
+        "objective": {
+          "type": "string",
+          "default": null,
+          "description": "What this search is for, in one to three plain sentences: what the query leaves out (who, where, when, which sources count) and what earlier searches found. Don't restate the question or include personal or confidential details. Use it for multi-step or ambiguous searches; omit it for simple lookups. Keenable ranks results by query and objective together; retrieval reads only query, so put the words that matter there. At most 1,000 code points. Default null."
+        },
+        "site": {
+          "type": "string",
+          "default": null,
+          "description": "Return results from one site only. Subdomains are included (python.org also matches docs.python.org), a leading www. is ignored, and a path narrows further (github.com/microsoft). To search several sites in one request, put site: operators in query instead. To leave sites out, use exclude_domains. Default null."
+        },
+        "published_before": {
+          "type": "string",
+          "default": null,
+          "description": "Keep pages published at or before this point. Same formats as published_after; combine the two for a window. Default null = no upper bound."
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "x-retired": "No"
+  },
+  {
+    "name": "web_fetch",
+    "description": "Read a web page and get it as clean markdown, or only the part a prompt asks for. By default, the tool returns Keenable's indexed copy of a page if it has one, and reads the page live from its source otherwise.\n\nEach returned page carries stale (true when the body is an older indexed copy, returned because a fresh read failed) and truncated (true when the body was cut at maxChars, with total_chars giving the full length). Check both before quoting or acting on a page.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "url"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "The web page or PDF URL to read."
+        },
+        "links": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": null,
+          "description": "How many links from the page to return, 1 to 1000. Use it to keep crawling. Default null = no links; sending 0 is rejected upstream."
+        },
+        "images": {
+          "default": null,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 25,
+          "description": "How many images from the page to return, 0 to 25. Default null = no images."
+        },
+        "maxChars": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 50000,
+          "description": "The most characters of content to return for the page, 1 or more. Longer content is cut to fit and ends with ..., and the page then has truncated set to true. Default 50,000, the upstream HTTP default; the MCP tool splits 20,000 evenly across the URLs it is given, so a larger cap is needed for a long page or PDF. For one detail from a long page, use prompt instead."
+        },
+        "maxAgeHours": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 720,
+          "default": 0,
+          "description": "How old an indexed copy may be before the page is read live instead, 0 to 720 hours. 0 always reads the page live; -1 reads only the indexed copy, of any age, and never the live page. Omitting it accepts a usable indexed copy of any age; this tool sends 0 by default so you do not get a stale copy."
+        },
+        "prompt": {
+          "default": null,
+          "type": "string",
+          "description": "An instruction for what to pull from the page, at most 2,000 characters. If you set it, an LLM reads the page and the tool returns only its answer, not the full page. Default null = the full page."
+        },
+        "schema": {
+          "type": "object",
+          "default": null,
+          "description": "A JSON Schema whose root has type object. Each page gets structured, an object that matches it, or answer_error. A schema that is not an object with that root, is over 20,000 characters as compact JSON, or has a $ref outside itself returns 400. Default null = no structured extraction."
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "x-retired": "No"
+  },
+  {
+    "name": "exa_web_fetch",
+    "description": "按 URL 从 Exa 索引读取页面正文。\n\n返回页面全文与可选 highlights。仅能读取已进入 Exa 索引的 URL，未收录的页面会失败。\n\n适用：读取 exa_web_search 或 web_search 返回的 URL；批量取页；只需相关片段时配合 highlights。\n不适用：索引未收录的任意 URL，以及需要浏览器渲染或反爬处理的站点，后者改用 web_fetch。",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "ids"
+      ],
+      "properties": {
+        "ids": {
+          "type": "string",
+          "description": "待抓取的 URL，单个字符串。Exa 接口支持批量数组，本工具未暴露该形式。"
+        },
+        "highlights": {
+          "type": [
+            "object",
+            "string"
+          ],
+          "description": "提取相关片段而非全文。对象形态 { query: \"...\" }；字符串形态直接当作 query。不传则不返回 highlights。"
+        },
+        "text": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否返回全文。默认 true；false 时只返回 highlights（需配合 highlights 参数，否则响应为空）。"
+        },
+        "livecrawl": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "default": "auto",
+          "description": "实时抓取策略。auto（默认）：仅在索引过期时实时抓取；always：强制实时，增加 3–10 秒；never：仅使用缓存，未命中则失败。"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "x-retired": "Yes",
+    "x-retired-reason": "Exa's index coverage is partial, so it failed on arbitrary URLs. Keenable /v1/fetch replaced it."
+  },
+  {
+    "name": "anysearch_capabilities",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) AnySearch capabilities",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "anysearch_search",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) AnySearch search, quota per-IP",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "cloudflare_docs_search",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) Cloudflare Docs search, niche",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "context7_search",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) Context7 search, merged into web_fetch",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "deepwiki_ask",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) DeepWiki ask, stopped responding",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "deepwiki_structure",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) DeepWiki structure",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "exa_answer",
+    "description": "",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    },
+    "x-retired": "Renamed",
+    "x-retired-reason": "Renamed to web_search; same Exa /answer endpoint."
+  },
+  {
+    "name": "firecrawl_crawl",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) Firecrawl crawl",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "firecrawl_map",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) Firecrawl map",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "firecrawl_scrape",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) Firecrawl scrape, merged into web_fetch",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "firecrawl_search",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) Firecrawl search",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "keenable_search",
+    "description": "Search Chinese web and forums with Boolean syntax",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "description": "1-15, default 8"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    },
+    "x-retired": "Renamed",
+    "x-retired-reason": "Renamed to keenable_web_search; the account-level /v1/search replaced this entry."
+  },
+  {
+    "name": "linkup_search",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) Linkup search",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "tavily_extract",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) Tavily extract, merged into web_fetch",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "tavily_search",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) Tavily search, quality lower than Exa",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  },
+  {
+    "name": "tinyfish_search",
+    "description": "",
+    "x-retired": "Retired",
+    "x-retired-reason": "(dropped) TinyFish search",
+    "inputSchema": {
+      "type": "object",
+      "description": "Not recorded; only the reason for removal was kept in the 17-tool era notes.",
+      "properties": {}
+    }
+  }
+]

@@ -1,0 +1,58 @@
+{
+  // 配置说明
+  // 1. 复制本文件为 wrangler.jsonc（已在 .gitignore 中，不会提交）
+  // 2. 修改 name 与 routes 为你的域名
+  // 3. 设置密钥：wrangler secret put MY_OWN_KEY
+  //   上游密钥（按需）：wrangler secret put EXA_API_KEY_1 / KN_API_KEY_1
+  //
+  // **script 名一旦确定不要改**：Cloudflare Secrets 绑定在 script 上，
+  // 改名 = 该 script 的全部 Secret 不可见，且没有跨 script 复制 Secret 的 API。
+
+  "name": "mcp",
+  "main": "build/pkg/worker.mjs",
+  "compatibility_date": "2026-08-21",
+  // 不设 compatibility_flags：wasm_exec.js 的 setTimeout 依赖 Node 兼容层，
+  // 兼容日期 ≥ 2026-08-04 默认已启用，显式 no_* 会导致 1101（见 wrangler.jsonc）。
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "mcp.example.com",
+      "zone_name": "example.com",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 0.1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  // 凭据只放 Secret，本文件不持有任何明文。
+  "vars": {},
+  // 硬护栏：Secret 缺失时 deploy 直接失败，而不是部署一个全员 401 的版本。
+  "secrets": { "required": ["MY_OWN_KEY"] },
+  "ratelimits": [
+    {
+      // 按 CF 提供的真实客户端 IP 分桶。官方文档说明这是近似值、按 location 计数，
+      // 只防程序性刷爆上游额度，不防 DDoS。
+      "name": "MCP_RATE_LIMITER",
+      "namespace_id": "REPLACE_WITH_YOUR_NAMESPACE_ID",
+      "simple": {
+        "limit": 2000,
+        "period": 60
+      }
+    }
+  ],
+  "build": {
+    "command": "pwsh -NoProfile -File build.ps1"
+  },
+  "placement": {
+    "mode": "smart"
+  }
+}

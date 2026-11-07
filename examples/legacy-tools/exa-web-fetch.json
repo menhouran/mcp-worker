@@ -1,0 +1,42 @@
+{
+  "name": "exa_web_fetch",
+  "description": "按 URL 从 Exa 索引读取页面正文。\n\n返回页面全文与可选 highlights。仅能读取已进入 Exa 索引的 URL，未收录的页面会失败。\n\n适用：读取 exa_web_search 或 web_search 返回的 URL；批量取页；只需相关片段时配合 highlights。\n不适用：索引未收录的任意 URL，以及需要浏览器渲染或反爬处理的站点，后者改用 web_fetch。",
+  "inputSchema": {
+    "type": "object",
+    "required": [
+      "ids"
+    ],
+    "properties": {
+      "ids": {
+        "type": "string",
+        "description": "待抓取的 URL，单个字符串。Exa 接口支持批量数组，本工具未暴露该形式。"
+      },
+      "highlights": {
+        "type": [
+          "object",
+          "string"
+        ],
+        "description": "提取相关片段而非全文。对象形态 { query: \"...\" }；字符串形态直接当作 query。不传则不返回 highlights。"
+      },
+      "text": {
+        "type": "boolean",
+        "default": true,
+        "description": "是否返回全文。默认 true；false 时只返回 highlights（需配合 highlights 参数，否则响应为空）。"
+      },
+      "livecrawl": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "always",
+          "never"
+        ],
+        "default": "auto",
+        "description": "实时抓取策略。auto（默认）：仅在索引过期时实时抓取；always：强制实时，增加 3–10 秒；never：仅使用缓存，未命中则失败。"
+      }
+    }
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": true
+  }
+}

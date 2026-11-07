@@ -1,0 +1,144 @@
+// Permission Tiers (owner / shared) — Reference Example
+//
+// The production service now serves a single tier: every authenticated caller
+// (Bearer <MY_OWN_KEY>) sees all tools. This file keeps the earlier two-tier
+// design on record, because the shared tier answers a question a single-owner
+// deployment never has to: "what may an anonymous caller reach?"
+//
+// Background — why the production service has no shared tier:
+// the upstream providers bill this Worker's egress IP, not the caller. An
+// anonymous tier would hand that quota to every caller, and every request
+// would pay for one more permission branch. With a single owner there is
+// no one to share with.
+//
+// If you DO expose a shared tier, keep these invariants:
+//
+//  1. Fail closed. An unknown or empty tier sees nothing. A typo in the tier
+//     name must never silently fall through to "shared".
+//  2. Owner detection requires a non-empty configured key AND a non-empty
+//     token, compared in constant time. Otherwise "Authorization: Bearer "
+//     (empty token) would match an accidentally empty MY_OWN_KEY.
+//  3. Shared callers must never reach tools backed by a metered, key-bound
+//     upstream (Exa's /search ran on the owner's key pool).
+//  4. The tool list and the call path must agree. Filtering only tools/list
+//     is not enough — tools/call has to enforce the same rule, or the tier
+//     leaks through a direct call.
+
+package example
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"net/http"
+	"strings"
+)
+
+// tier describes what a caller is allowed to reach.
+type tier string
+
+const (
+	tierOwner  tier = "owner"
+	tierShared tier = "shared"
+)
+
+// allTools is the full registry. Everything else is rejected.
+var allTools = []string{
+	"keenable_web_search",
+	"web-answers",
+	"web-scrape",
+	"exa_web_search",
+}
+
+// sharedHidden lists tools the shared tier may not reach, because their
+// upstream quota is billed to the owner's key pool.
+var sharedHidden = []string{"exa_web_search"}
+
+// tierAllows reports whether a tool is visible in the given tier.
+// Unknown tools and unknown tiers are both invisible (fail closed).
+func tierAllows(t tier, name string) bool {
+	if !contains(allTools, name) {
+		return false
+	}
+	switch t {
+	case tierOwner:
+		return true
+	case tierShared:
+		return !contains(sharedHidden, name)
+	}
+	return false
+}
+
+// authenticate maps a request to a tier.
+//
+// Correct owner credentials → owner. Everything else (no Authorization header,
+// an unknown token, a malformed scheme) → shared. That "everything else"
+// branch is deliberate: an anonymous caller is a shared caller, and the
+// sharedHidden list is what keeps them away from metered tools.
+func authenticate(r *http.Request, ownerKey string) tier {
+	auth := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if !strings.HasPrefix(auth, prefix) {
+		return tierShared
+	}
+	token := strings.TrimSpace(auth[len(prefix):])
+	// Empty configured key or empty token must never match.
+	if ownerKey == "" || token == "" {
+		return tierShared
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(ownerKey)) == 1 {
+		return tierOwner
+	}
+	return tierShared
+}
+
+// filterTools returns the tool definitions a tier may see.
+func filterTools(defs []any, t tier) []any {
+	out := make([]any, 0, len(defs))
+	for _, d := range defs {
+		m, ok := d.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := m["name"].(string)
+		if tierAllows(t, name) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// checkCall is the tools/call counterpart of filterTools. A tier must be
+// enforced on both paths, or tools/list filtering is cosmetic.
+func checkCall(t tier, name string) error {
+	if !tierAllows(t, name) {
+		return &jsonrpcError{
+			Code:    -32602,
+			Message: "该工具在当前权限下不可用",
+		}
+	}
+	return nil
+}
+
+type jsonrpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func contains(list []string, v string) bool {
+	for _, s := range list {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}
+
+// Wire shapes, for reference:
+//
+//	tools/list  → {"jsonrpc":"2.0","id":1,"method":"tools/list"}
+//	             response.result = tool definitions filtered by tier
+//	tools/call  → {"jsonrpc":"2.0","id":2,"method":"tools/call",
+//	              "params":{"name":"web-scrape","arguments":{"url":"https://…"}}}
+//
+// The current single-tier service answers tools/list with every tool and
+// rejects anything but MY_OWN_KEY with HTTP 401 before dispatch.

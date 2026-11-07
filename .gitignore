@@ -1,0 +1,45 @@
+# Build output
+build/
+# `go build` 落在仓库根的 wasm 产物（正式产物在 build/pkg/app.wasm）
+/mcp
+/mcp.exe
+
+# wrangler.jsonc 是本地配置（从 wrangler.example.jsonc 复制），不提交
+wrangler.jsonc
+
+# 本地密钥
+.dev.vars
+.dev.vars.*
+secrets.bulk.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Wrangler cache
+.wrangler/
+
+# 依赖目录
+node_modules/
+worker-startup.cpuprofile
+
+# .zcode/
+
+# Vale
+.vale/
+.vale.ini
+
+# 内部文档（本地维护，不进版本库）
+AGENTS.md
+CHANGELOG.md
+docs/
+examples/**/README.md
+
+# 本机评测工具（引用内部网关，不对外）
+examples/evals/magpie-search-eval/
