@@ -1,0 +1,18 @@
+{
+  "name": "mcp",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun scripts/build.mjs",
+    "typecheck": "bunx tsc --noEmit",
+    "test:zig": "zig build --build-file zig/build.zig test",
+    "smoke:zig": "bun zig/smoke.mjs",
+    "live:zig": "bun zig/live.mjs",
+    "deploy": "bun run build && bunx cf deploy --prebuilt"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "cf": "^1.4.0",
+    "typescript": "^7.1.2"
+  }
+}

@@ -1,0 +1,47 @@
+# Build output
+build/
+
+# 本地密钥
+.dev.vars
+.dev.vars.*
+secrets.bulk.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 依赖目录
+node_modules/
+worker-startup.cpuprofile
+
+# .zcode/
+
+# Vale
+.vale/
+.vale.ini
+
+# 内部文档（本地维护，不进版本库）
+AGENTS.md
+CHANGELOG.md
+docs/
+examples/**/README.md
+
+# 本机评测工具（引用内部网关，不对外）
+examples/evals/magpie-search-eval/
+
+# Wrangler / Vite dev 缓存
+.wrangler/
+.wrangler
+
+# cf build output / generated types
+.cloudflare/
+
+# Zig build/cache output
+zig/.zig-cache/
+zig/zig-out/

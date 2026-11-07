@@ -1,0 +1,14 @@
+# 统一换行：CachyOS (WSL) / 小鸡 (Linux) / Windows 三侧共用同一仓库。
+# 仓库内一律 LF，检出时不强转 —— 靠 core.autocrlf=input 只兜提交侧，
+# 本文件兜检出侧，避免 .sh 带 CRLF 过去在 Linux 报 bad interpreter。
+* text=auto eol=lf
+
+# Windows 专属脚本保持 CRLF：.bat/.cmd 连 CMD.exe 解释器都依赖 CRLF；
+# .ps1 保持 CRLF 避免 PowerShell 解析时把参数拆散。
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制产物不做任何换行转换
+*.wasm binary
+*.exe binary
