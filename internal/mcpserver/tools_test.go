@@ -256,7 +256,7 @@ func TestKeenableSearchRequestShape(t *testing.T) {
 	if got := c.headers.Get("X-API-Key"); got != "" {
 		t.Errorf("匿名调用不该带 X-API-Key: %q", got)
 	}
-	for _, want := range []string{`"max_results":10`, `"snippet_max_length":1000`, `"published_after":"`} {
+	for _, want := range []string{`"max_results":10`, `"snippet_max_length":1000`, `"disable_cards":true`, `"published_after":"`} {
 		if !strings.Contains(c.body, want) {
 			t.Errorf("请求体缺 %s: %s", want, c.body)
 		}
@@ -413,6 +413,9 @@ func TestKeenableFetchRequestShape(t *testing.T) {
 	if _, has := bodyObj["max_age_hours"]; has {
 		t.Errorf("max_age_hours 必须嵌在 retrieval 里，顶层传会报 unknown_parameter: %s", c.body)
 	}
+	if strings.Contains(c.body, "disable_cards") {
+		t.Errorf("/v1/fetch 不接受 disable_cards: %s", c.body)
+	}
 	m, _ := v.(map[string]any)
 	data, _ := m["data"].(map[string]any)
 	if md, _ := data["markdown"].(string); md != "# Body" {
@@ -513,17 +516,44 @@ func TestKeenableFetchRemovedFieldsRejected(t *testing.T) {
 	}
 }
 
-// Keenable 把同 id 不同路径的页面串回来时必须当失败，不能直接返回别人的正文。
-func TestKeenableFetchRejectsWrongPage(t *testing.T) {
+// 落点与请求不是同一页时标记 wrongPage，但不丢弃正文：
+// 合法重定向与上游串页形状相同，由调用方结合内容判断。
+func TestKeenableFetchMarksWrongPage(t *testing.T) {
 	rec := newRecorder().on("https://api.keenable.ai", 200,
 		`{"results":[{"url":"https://www.reddit.com/r/chessquiz/comments/1nqjvkn/mate_in_2/","title":"Mate in 2","content":"body"}],"errors":[]}`)
-	_, err := call(t, "web_fetch", map[string]any{"urls": []any{"https://www.reddit.com/r/golang/comments/1nqjvkn/"}},
+	v, err := call(t, "web_fetch", map[string]any{"urls": []any{"https://www.reddit.com/r/golang/comments/1nqjvkn/"}},
 		nil, rec.doer())
-	if err == nil {
-		t.Fatal("finalUrl 不是本页时应报错，不能把别人的正文当本页")
+	if err != nil {
+		t.Fatalf("落点不符不应整体失败: %v", err)
 	}
-	if !strings.Contains(err.Error(), "另一个页面") && !strings.Contains(err.Error(), "不是本页") {
-		t.Errorf("错误应点明落点不符: %v", err)
+	m, _ := v.(map[string]any)
+	data, _ := m["data"].(map[string]any)
+	meta, _ := data["metadata"].(map[string]any)
+	if meta["wrongPage"] != true {
+		t.Errorf("wrongPage = %v，落点不符应标记", meta["wrongPage"])
+	}
+	if meta["finalUrl"] != "https://www.reddit.com/r/chessquiz/comments/1nqjvkn/mate_in_2/" {
+		t.Errorf("finalUrl = %v", meta["finalUrl"])
+	}
+}
+
+// 跨域名 CDN 重定向是源站正常行为：保留正文，只标记落点变化。
+func TestKeenableFetchAllowsCrossHostRedirect(t *testing.T) {
+	rec := newRecorder().on("https://api.keenable.ai", 200,
+		`{"results":[{"url":"https://patch-diff.githubusercontent.com/raw/pbs05/ponwrt/pull/140.patch","title":"Patch","content":"diff"}],"errors":[]}`)
+	v, err := call(t, "web_fetch", map[string]any{"urls": []any{"https://github.com/pbs05/ponwrt/pull/140.patch"}},
+		nil, rec.doer())
+	if err != nil {
+		t.Fatalf("跨域名重定向应保留正文: %v", err)
+	}
+	m, _ := v.(map[string]any)
+	data, _ := m["data"].(map[string]any)
+	if md, _ := data["markdown"].(string); md != "diff" {
+		t.Errorf("markdown = %q", md)
+	}
+	meta, _ := data["metadata"].(map[string]any)
+	if meta["wrongPage"] != true {
+		t.Errorf("跨域名落点应标记 wrongPage")
 	}
 }
 

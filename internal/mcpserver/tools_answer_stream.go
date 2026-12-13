@@ -63,7 +63,11 @@ func exaAnswerStreamed(ctx context.Context, args map[string]any, env EnvGetter, 
 		if resp.StatusCode != 200 {
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			logError(fmt.Sprintf("上游 /answer 返回 %d: %s", resp.StatusCode, truncateRunes(string(b), 200)))
-			return nil, &upstreamHTTPError{Status: resp.StatusCode, Detail: upstreamErrorDetail(string(b))}
+			return nil, &upstreamHTTPError{
+				Status:     resp.StatusCode,
+				Detail:     upstreamErrorDetail(string(b)),
+				RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), string(b)),
+			}
 		}
 		dec := newSSEDecoder(resp.Body)
 		answer.Reset()

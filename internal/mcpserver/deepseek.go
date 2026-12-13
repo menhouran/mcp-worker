@@ -541,8 +541,7 @@ func dsUpstreamError(err error) *dsError {
 func dsFetchError(err error) *dsError {
 	msg := err.Error()
 	if strings.HasPrefix(msg, "页面没有正文") ||
-		strings.HasPrefix(msg, "没有读到内容") ||
-		strings.HasPrefix(msg, "抓取到的是另一个页面") {
+		strings.HasPrefix(msg, "没有读到内容") {
 		return &dsError{http.StatusNotFound, "content_unavailable", msg}
 	}
 	return dsUpstreamError(err)

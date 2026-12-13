@@ -345,7 +345,7 @@ func (s *server) handleRPC(w http.ResponseWriter, r *http.Request, body []byte) 
 		}
 
 		args, _ := params["arguments"].(map[string]any)
-		s.handleToolCall(w, r, req.id, name, args, modern)
+		s.handleToolCall(w, r, req.id, name, args, modern, params)
 
 	// 资源/提示列表（当前为空，仅返回空数组）
 	case method == "resources/list" || method == "prompts/list":
@@ -398,10 +398,10 @@ func (s *server) handleRPC(w http.ResponseWriter, r *http.Request, body []byte) 
 // handleToolCall 手写工具调用处理器：验证工具名 → 调用 → 包装为 MCP 格式。
 // 工具输出为上游原始 JSON，信封只带网关自有元数据（工具名/耗时）。
 //
-// 流式：客户端在 Accept 里声明 text/event-stream 且工具参数 stream=true 时，
-// 走 SSE 响应——上游每来一段 token 就发一个 notifications/progress，
-// 最后一个事件是完整的 JSON-RPC 响应（与非流式等价）。
-func (s *server) handleToolCall(w http.ResponseWriter, r *http.Request, id json.RawMessage, name string, args map[string]any, modern bool) {
+// 流式：web_search 在客户端 Accept 含 text/event-stream 时走 SSE 响应——
+// 上游每来一段 token 就发一个 notifications/progress，最后一个事件是
+// 完整的 JSON-RPC 响应（与非流式等价）。
+func (s *server) handleToolCall(w http.ResponseWriter, r *http.Request, id json.RawMessage, name string, args map[string]any, modern bool, params map[string]any) {
 	started := time.Now()
 
 	// 手写工具：验证工具名（避免重复解析）
@@ -417,9 +417,19 @@ func (s *server) handleToolCall(w http.ResponseWriter, r *http.Request, id json.
 		return
 	}
 
+	// stream 只是传输提示，不是上游参数：不移除的话，非 SSE 回退会被
+	// rejectUnknownArgs 当成未知参数拒绝。
+	if name == "web_search" {
+		delete(args, "stream")
+	}
+
 	// 流式路径：仅 web_search 支持（唯一上游可流式的工具），且客户端接受 SSE。
 	if name == "web_search" && wantsSSE(r) {
-		s.handleToolCallStream(w, r, id, name, args, modern, started)
+		if err := rejectUnknownArgs(name, args); err != nil {
+			rpcErr(w, id, -32602, err.Error())
+			return
+		}
+		s.handleToolCallStream(w, r, id, name, args, modern, started, params)
 		return
 	}
 
@@ -471,7 +481,7 @@ func wantsSSE(r *http.Request) bool {
 //
 // 最后一个事件后流即关闭（规范：最终响应 SHOULD 终止流）。
 func (s *server) handleToolCallStream(w http.ResponseWriter, r *http.Request, id json.RawMessage,
-	name string, args map[string]any, modern bool, started time.Time) {
+	name string, args map[string]any, modern bool, started time.Time, params map[string]any) {
 
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("content-type", "text/event-stream")
@@ -484,9 +494,14 @@ func (s *server) handleToolCallStream(w http.ResponseWriter, r *http.Request, id
 		flusher.Flush()
 	}
 
-	// progressToken：回显客户端给的（若有），否则用请求 id。
-	token := progressTokenOf(r, id)
-	sink := &sseProgressSink{w: w, flusher: flusher, token: token}
+	// 未收到客户端 progressToken 时不得发送 notifications/progress（2026-07-28 MUST）。
+	token, hasToken := progressTokenOf(params)
+	// 用接口类型而不是具体指针：指向 nil 的具体指针装进接口后不等于 nil，
+	// exaAnswerStreamed 的 nil 判断会失效。
+	var sink answerStreamSink
+	if hasToken {
+		sink = &sseProgressSink{w: w, flusher: flusher, token: token}
+	}
 
 	answer, citations, cost, err := exaAnswerStreamed(r.Context(), args, s.env, s.doer, sink)
 	elapsed := time.Since(started).Milliseconds()
@@ -542,15 +557,21 @@ func rawResult(result map[string]any) json.RawMessage {
 }
 
 // progressTokenOf 取客户端在 params._meta.progressToken 里给的值；
-// 没有则退回请求 id（字符串化）。
-func progressTokenOf(r *http.Request, id json.RawMessage) any {
-	if s := string(id); s != "" && s != "null" {
-		var v any
-		if json.Unmarshal(id, &v) == nil {
-			return v
-		}
+// 未给则返回 hasToken=false，调用方不得发送 progress 通知。
+func progressTokenOf(params map[string]any) (any, bool) {
+	meta, ok := params["_meta"].(map[string]any)
+	if !ok {
+		return nil, false
 	}
-	return string(id)
+	token, ok := meta["progressToken"]
+	if !ok || token == nil {
+		return nil, false
+	}
+	switch token.(type) {
+	case string, json.Number, float64, int, int64:
+		return token, true
+	}
+	return nil, false
 }
 
 // sseProgressSink 把答案增量写成 notifications/progress 事件。

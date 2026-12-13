@@ -213,6 +213,9 @@ func keenableSearch(ctx context.Context, args map[string]any, env EnvGetter, doe
 		"query":              query,
 		"max_results":        10,
 		"snippet_max_length": 1000,
+		// 卡片结果的 URL 只活一天，而本工具的下一步通常是 web_fetch；
+		// 关掉卡片后由普通页面补位，条数不变，引用与抓取都能持续。
+		"disable_cards": true,
 	}
 	if n, ok := optionalIntArg(args, "max_results"); ok && n > 0 {
 		body["max_results"] = n

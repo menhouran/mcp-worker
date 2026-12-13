@@ -1,11 +1,65 @@
 package mcpserver
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
 )
+
+// 429 带可接受的等待时长时，等待后原样重发一次请求体。
+func TestFetchOKTextRetries429AfterWait(t *testing.T) {
+	calls := 0
+	secondBody := ""
+	doer := stubDoer{fn: func(req *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return jsonResp(429, `{"retry_after_seconds":0.01}`), nil
+		}
+		b, _ := io.ReadAll(req.Body)
+		secondBody = string(b)
+		return jsonResp(200, `{"ok":true}`), nil
+	}}
+	got, err := fetchOKText(context.Background(), doer, "https://x",
+		jsonPost(map[string]any{"q": "1"}, nil), 1000)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("应等待后重试 1 次，实际调用 %d 次", calls)
+	}
+	if !strings.Contains(got, `"ok":true`) {
+		t.Errorf("应返回第二次响应: %s", got)
+	}
+	if !strings.Contains(secondBody, `"q":"1"`) {
+		t.Errorf("重试必须带原请求体: %q", secondBody)
+	}
+}
+
+// 等待超过本层上限时不等待，直接把带秒数的错误交给调用方。
+func TestFetchOKTextGivesUpOnLongRetryAfter(t *testing.T) {
+	calls := 0
+	doer := stubDoer{fn: func(req *http.Request) (*http.Response, error) {
+		calls++
+		resp := jsonResp(429, `{"error":"rate limited"}`)
+		resp.Header.Set("Retry-After", "60")
+		return resp, nil
+	}}
+	_, err := fetchOKText(context.Background(), doer, "https://x",
+		jsonPost(map[string]any{"q": "1"}, nil), 1000)
+	if err == nil {
+		t.Fatal("应返回 429 错误")
+	}
+	if calls != 1 {
+		t.Fatalf("长等待不该重试，实际调用 %d 次", calls)
+	}
+	if !strings.Contains(err.Error(), "60 秒") {
+		t.Errorf("错误应带等待秒数: %v", err)
+	}
+}
 
 // 失败重试必须切换到本轮未失败过的 key，不得重复命中同一个。
 func TestKeyRetryNeverRepeatsFailedKey(t *testing.T) {

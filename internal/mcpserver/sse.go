@@ -118,7 +118,11 @@ func fetchSSE(ctx context.Context, doer Doer, url string, spec *upstreamReq, tim
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		logError(fmt.Sprintf("上游 %s 返回 %d: %s", url, resp.StatusCode, truncateRunes(string(b), 200)))
-		return 0, &upstreamHTTPError{Status: resp.StatusCode, Detail: upstreamErrorDetail(string(b))}
+		return 0, &upstreamHTTPError{
+			Status:     resp.StatusCode,
+			Detail:     upstreamErrorDetail(string(b)),
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), string(b)),
+		}
 	}
 	dec := newSSEDecoder(resp.Body)
 	n := 0

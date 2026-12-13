@@ -90,29 +90,33 @@ func fetchOKText(ctx context.Context, doer Doer, url string, spec *upstreamReq, 
 	if spec.err != nil {
 		return "", spec.err
 	}
-	var rdr io.Reader
-	if spec.body != nil {
-		rdr = bytes.NewReader(spec.body)
-	}
-	req, err := http.NewRequestWithContext(ctx, spec.method, url, rdr)
-	if err != nil {
-		return "", err
-	}
-	for k, v := range spec.headers {
-		req.Header.Set(k, v)
-	}
 	ctx2, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
 	defer cancel()
-	resp, err := doer.Do(req.WithContext(ctx2))
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
+	for attempt := 0; ; attempt++ {
+		// 请求体每次重建：重试时旧的 reader 已被读空，复用会发出空 body。
+		var rdr io.Reader
+		if spec.body != nil {
+			rdr = bytes.NewReader(spec.body)
+		}
+		req, err := http.NewRequestWithContext(ctx2, spec.method, url, rdr)
+		if err != nil {
+			return "", err
+		}
+		for k, v := range spec.headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := doer.Do(req)
+		if err != nil {
+			return "", err
+		}
+		b, rerr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if rerr != nil {
+			return "", rerr
+		}
+		if resp.StatusCode == http.StatusOK {
+			return string(b), nil
+		}
 		// 上游原始错误体只写服务端日志：本函数的 Err 文案会经 handleToolCall
 		// 原样返回给调用方，而上游 4xx/5xx body 常含账号、密钥片段、内部地址。
 		logError(fmt.Sprintf("上游 %s 返回 %d: %s", url, resp.StatusCode, truncateRunes(string(b), 200)))
@@ -120,15 +124,55 @@ func fetchOKText(ctx context.Context, doer Doer, url string, spec *upstreamReq, 
 		// （如 {"code":10010,"msg":"任务提交队列已满，请稍后重试"}），
 		// 提取它进 Err 以保留诊断能力——只报「上游返回 HTTP 400」会丢失「队列满」这一信息。
 		// 只取白名单字段，原始 body 依旧不外泄。
-		return "", &upstreamHTTPError{Status: resp.StatusCode, Detail: upstreamErrorDetail(string(b))}
+		ue := &upstreamHTTPError{
+			Status:     resp.StatusCode,
+			Detail:     upstreamErrorDetail(string(b)),
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), string(b)),
+		}
+		// 429 按上游给出的等待重试一次：限流窗口内换 key 无效（额度按组织算）。
+		if attempt == 0 && ue.Status == http.StatusTooManyRequests &&
+			ue.RetryAfter > 0 && ue.RetryAfter <= maxRateLimitWait {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(ue.RetryAfter):
+				continue
+			}
+		}
+		return "", ue
 	}
-	return string(b), nil
 }
 
 // upstreamHTTPError 上游非 200 的结构化错误，保留状态码供重试策略判断。
 type upstreamHTTPError struct {
-	Status int
-	Detail string
+	Status     int
+	Detail     string
+	RetryAfter time.Duration
+}
+
+// parseRetryAfter 解析上游建议的等待：Retry-After 秒数优先，
+// 其次响应体 retry_after_seconds 字段。无法解析返回 0。
+func parseRetryAfter(header string, body string) time.Duration {
+	if n, err := strconv.Atoi(strings.TrimSpace(header)); err == nil && n >= 0 {
+		return time.Duration(n) * time.Second
+	}
+	if x, err := strconv.ParseFloat(strings.TrimSpace(header), 64); err == nil && x >= 0 {
+		return time.Duration(x * float64(time.Second))
+	}
+	v, err := unmarshalAny(body)
+	if err != nil {
+		return 0
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return 0
+	}
+	if x, ok := obj["retry_after_seconds"]; ok {
+		if n, ok := dsFloat(x); ok && n >= 0 {
+			return time.Duration(n * float64(time.Second))
+		}
+	}
+	return 0
 }
 
 func (e *upstreamHTTPError) Error() string {
@@ -136,6 +180,10 @@ func (e *upstreamHTTPError) Error() string {
 	// 该去充值而不是重发同一个请求。
 	if e.Status == http.StatusPaymentRequired {
 		return fmt.Sprintf("上游返回 HTTP 402 额度耗尽（所有可用的 key 都已用尽余额，需要充值后再调用，重试无效）%s", e.Detail)
+	}
+	// 429 带等待时长：调用方照着等再重试，而不是立刻重发继续吃限流。
+	if e.Status == http.StatusTooManyRequests && e.RetryAfter > 0 {
+		return fmt.Sprintf("上游返回 HTTP 429 限流（%d 秒后可重试）%s", int(e.RetryAfter.Seconds()), e.Detail)
 	}
 	return fmt.Sprintf("上游返回 HTTP %d%s", e.Status, e.Detail)
 }
@@ -169,6 +217,10 @@ func fetchJSON(ctx context.Context, doer Doer, url string, spec *upstreamReq) (a
 	}
 	return parseJSON(text, "JSON 解析失败: ")
 }
+
+// maxRateLimitWait 单次 429 等待的上限：上游建议的等待超过这个值时
+// 直接把错误交给调用方，让它决定是等还是换路径。
+const maxRateLimitWait = 3 * time.Second
 
 // parseJSON 解析 JSON 文本；prefix 用于区分不同调用点的错误上下文。
 // UseNumber 保住上游数字的字面量，避免 float64 往返改写成不同文本。

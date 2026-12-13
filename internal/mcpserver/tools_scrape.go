@@ -63,16 +63,14 @@ func fetchURLsArg(args map[string]any, env EnvGetter) ([]string, error) {
 	return out, nil
 }
 
-// errKeenableWrongPage Keenable 返回的 finalUrl 与请求 URL 不是同一页。
-// 上游会把同 id 不同路径的页面串回来（观测到 Reddit post id 跨 subreddit），
-// 这种响应不能当成本页正文。
-var errKeenableWrongPage = errors.New("抓取到的是另一个页面，与请求的 URL 不一致")
-
-// samePage 判断最终落点与请求 URL 是否同一页。
-// 只比 host + path（忽略 scheme 差异与 query/fragment），尾斜杠归一后相等即同页。
+// samePage 判断最终落点是否与请求 URL 是同一页。
 //
-// 例外：Stack Overflow 的规范 URL —— /questions/6198325 会跳到
-// /questions/6198294/slug/6198325，路径不同但最后一个 id 相同，仍是同一页。
+// 只比 host + path，忽略 scheme、query、fragment 与尾斜杠。最后一段 id
+// 相同时也算同页，覆盖 Stack Overflow 一类规范 URL 跳转：
+// /questions/6198325 → /questions/6198294/slug/6198325。
+//
+// 跨域名或路径不同的落点不是错误：GitHub 的 .patch 跳 patch-diff 子域、
+// 文档站改版重定向都是源站正常行为。落点不符只作标记，不判失败。
 func samePage(req, final string) bool {
 	ru, err := url.Parse(req)
 	if err != nil {
@@ -246,10 +244,12 @@ func fetchPage(raw any, want string) (map[string]any, error) {
 	}
 	// 重定向后的落点：核对「抓到的是不是这一页」靠它（SO 短链会跳 slug 全路径）。
 	if s, _ := r["url"].(string); s != "" {
-		if !samePage(want, s) {
-			return nil, fmt.Errorf("%w: 请求 %s，返回 %s", errKeenableWrongPage, want, s)
-		}
 		meta["finalUrl"] = s
+		if !samePage(want, s) {
+			// 合法重定向与上游串页在形状上无法区分，正文是否可用由
+			// 调用方结合 title 与正文判断。
+			meta["wrongPage"] = true
+		}
 	}
 	for _, k := range []string{"truncated", "total_chars", "stale"} {
 		if x, ok := r[k]; ok {

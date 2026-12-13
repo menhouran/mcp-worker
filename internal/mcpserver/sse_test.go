@@ -167,7 +167,7 @@ func TestWantsSSE(t *testing.T) {
 	}
 }
 
-// 端到端：Accept 含 text/event-stream + stream=true → SSE 响应，
+// 端到端：Accept 含 text/event-stream → SSE 响应，
 // 最后一个事件是完整 JSON-RPC 响应。
 func TestHandleToolCallStreamsSSE(t *testing.T) {
 	frames := []string{
@@ -177,7 +177,7 @@ func TestHandleToolCallStreamsSSE(t *testing.T) {
 	doer := &sseDoer{resps: []*http.Response{sseResp(200, frames...)}}
 	h := newTestHandler(map[string]string{"EXA_API_KEY_1": "k"}, doer)
 
-	body := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"q","stream":true}}}`
+	body := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"q","stream":true},"_meta":{"progressToken":"tok-1"}}}`
 	r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
 	r.Header.Set("Authorization", "Bearer "+ownerKey)
 	r.Header.Set("Accept", "application/json, text/event-stream")
@@ -195,12 +195,41 @@ func TestHandleToolCallStreamsSSE(t *testing.T) {
 	if !strings.Contains(out, "notifications/progress") {
 		t.Errorf("缺少 progress 通知: %s", out)
 	}
-	if !strings.Contains(out, `"Hi"`) {
+	if !strings.Contains(out, `"progressToken":"tok-1"`) {
+		t.Errorf("progress 应回显客户端 token: %s", out)
+	}
+	if !strings.Contains(out, `Hi`) {
 		t.Errorf("最终答案缺增量内容: %s", out)
 	}
 }
 
-// Accept 不含 text/event-stream 时即使 stream=true 也走 JSON（不破坏旧客户端）。
+// 客户端未提供 progressToken 时不得主动下发 notifications/progress，
+// 否则 SSE 客户端会把意外事件当成协议错误。
+func TestHandleToolCallStreamsNoProgressWithoutToken(t *testing.T) {
+	doer := &sseDoer{resps: []*http.Response{sseResp(200,
+		`{"choices":[{"delta":{"content":"Hi"}}]}`,
+	)}}
+	h := newTestHandler(map[string]string{"EXA_API_KEY_1": "k"}, doer)
+
+	body := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"q","stream":true}}}`
+	r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+ownerKey)
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+
+	out := w.Body.String()
+	if strings.Contains(out, "notifications/progress") {
+		t.Errorf("未提供 token 时不应有 progress: %s", out)
+	}
+	if !strings.Contains(out, `\"Hi\"`) {
+		t.Errorf("最终答案缺增量内容: %s", out)
+	}
+}
+
+// Accept 不含 text/event-stream 时即使带 stream 也走 JSON，且 stream
+// 作为传输提示不能变成未知参数错误。
 func TestHandleToolCallFallsBackToJSON(t *testing.T) {
 	rec := newRecorder().on("https://api.exa.ai", 200, `{"answer":"ok","citations":[]}`)
 	h := newTestHandler(map[string]string{"EXA_API_KEY_1": "k"}, rec.doer())
@@ -217,5 +246,12 @@ func TestHandleToolCallFallsBackToJSON(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "notifications/progress") {
 		t.Errorf("不应有 progress: %s", w.Body.String())
+	}
+	out := w.Body.String()
+	if strings.Contains(out, `"isError":true`) {
+		t.Errorf("JSON 回退不应报错误: %s", out)
+	}
+	if !strings.Contains(out, "ok") {
+		t.Errorf("JSON 回退应返回答案: %s", out)
 	}
 }
