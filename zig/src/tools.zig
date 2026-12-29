@@ -9,9 +9,6 @@ const netguard = @import("netguard.zig");
 pub const Fail = error{ Fail, OutOfMemory, UnexpectedJsonToken, NoSpaceLeft, UnbalancedJson };
 
 const ANSWER_MODELS = [_][]const u8{ "exa", "exa-pro", "exa-research", "exa-fast" };
-const EXA_INLINE_CATEGORIES = [_][]const u8{
-    "company", "publication", "news", "personal site", "people",
-};
 const MAX_FETCH_URLS_KEYED = 20;
 const MAX_FETCH_URLS_KEYLESS = 10;
 const MAX_FETCH_URL_LEN = 8192;
@@ -161,13 +158,6 @@ fn normalizeExaCategory(gpa: std.mem.Allocator, raw: []const u8) ![]const u8 {
     return util.trim(collapsed);
 }
 
-fn isInlineCategory(cat: []const u8) bool {
-    for (EXA_INLINE_CATEGORIES) |c| {
-        if (std.mem.eql(u8, cat, c)) return true;
-    }
-    return false;
-}
-
 pub const InlineCategory = struct { query: []const u8, category: []const u8 };
 
 pub fn parseInlineCategory(gpa: std.mem.Allocator, q: []const u8) !InlineCategory {
@@ -211,7 +201,18 @@ pub fn parseInlineCategory(gpa: std.mem.Allocator, q: []const u8) !InlineCategor
     }
 }
 
+fn validDecisionName(name: []const u8) bool {
+    if (name.len < 1 or name.len > 64) return false;
+    for (name) |c| {
+        const ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or
+            (c >= '0' and c <= '9') or c == '_' or c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 pub fn parseExaDecisions(slot: *Slot, v: util.J, out: *util.Json) Fail!void {
+    const gpa = slot.arena.allocator();
     if (!isPlain(v)) return bad(slot, "decisions 必须是对象", .{});
     const m = objOf(&v) orelse return bad(slot, "decisions 必须是对象", .{});
     if (m.count() == 0) return;
@@ -219,9 +220,12 @@ pub fn parseExaDecisions(slot: *Slot, v: util.J, out: *util.Json) Fail!void {
     var top_it = m.iterator();
     while (top_it.next()) |entry| {
         const k = entry.key_ptr.*;
-        if (!std.mem.eql(u8, k, "questions") and !std.mem.eql(u8, k, "decisionPrompt")) {
-            return bad(slot, "decisions 含未知字段 \"{s}\"", .{k});
+        if (std.mem.eql(u8, k, "questions") or std.mem.eql(u8, k, "decisionPrompt")) continue;
+        // 调用方常把单个问题对象直接放在 decisions 下；官方结构要求 questions 命名映射。
+        if (std.mem.eql(u8, k, "type") or std.mem.eql(u8, k, "instructions") or std.mem.eql(u8, k, "criteria")) {
+            return bad(slot, "decisions 顶层不能直接放问题字段 \"{s}\"：问题应放在 decisions.questions 映射下，每个问题带名字，如 decisions.questions.q1.type", .{k});
         }
+        return bad(slot, "decisions 含未知字段 \"{s}\"", .{k});
     }
 
     const questions_v = m.get("questions") orelse return bad(slot, "decisions.questions 必须是 1–100 个问题的对象", .{});
@@ -230,6 +234,7 @@ pub fn parseExaDecisions(slot: *Slot, v: util.J, out: *util.Json) Fail!void {
     if (questions.count() == 0) return bad(slot, "decisions.questions 必须是 1–100 个问题的对象", .{});
     if (questions.count() > 100) return bad(slot, "decisions.questions 超过 100 个问题", .{});
 
+    var total_len: usize = 0;
     try out.beginObject();
     try out.key("questions");
     try out.beginObject();
@@ -239,6 +244,18 @@ pub fn parseExaDecisions(slot: *Slot, v: util.J, out: *util.Json) Fail!void {
         const qraw = entry.value_ptr.*;
         if (!isPlain(qraw)) return bad(slot, "问题 {s} 必须是对象", .{name});
         const qm = objOf(&qraw) orelse return bad(slot, "问题 {s} 必须是对象", .{name});
+        if (!validDecisionName(name)) {
+            return bad(slot, "问题名 \"{s}\" 不合法：只允许 1–64 个字母、数字、下划线或连字符", .{name});
+        }
+        var qfit = qm.iterator();
+        while (qfit.next()) |fe| {
+            const fk = fe.key_ptr.*;
+            if (!std.mem.eql(u8, fk, "type") and !std.mem.eql(u8, fk, "instructions") and
+                !std.mem.eql(u8, fk, "criteria"))
+            {
+                return bad(slot, "问题 {s} 含未知字段 \"{s}\"：只允许 type、instructions、criteria", .{ name, fk });
+            }
+        }
         const qType = getStr(qm, "type") orelse "";
         const instructions = getStr(qm, "instructions") orelse "";
         if (qType.len == 0) return bad(slot, "问题 {s} 缺 type", .{name});
@@ -252,13 +269,22 @@ pub fn parseExaDecisions(slot: *Slot, v: util.J, out: *util.Json) Fail!void {
         try out.string(instructions);
 
         if (std.mem.eql(u8, qType, "noul")) {
-            if (qraw.object.get("criteria")) |crit| {
-                if (isPlain(crit)) {
-                    const cm = objOf(&crit) orelse return bad(slot, "问题 {s} 的 noul criteria 必须是对象", .{name});
-                    if (cm.count() > 0) {
-                        try out.key("criteria");
-                        try out.value(crit);
+            if (qm.get("criteria")) |crit| {
+                if (!isPlain(crit)) return bad(slot, "问题 {s} 的 noul criteria 必须是对象", .{name});
+                const cm = objOf(&crit) orelse return bad(slot, "问题 {s} 的 noul criteria 必须是对象", .{name});
+                var cit = cm.iterator();
+                while (cit.next()) |ce| {
+                    const ck = ce.key_ptr.*;
+                    if (!std.mem.eql(u8, ck, "true") and !std.mem.eql(u8, ck, "false")) {
+                        return bad(slot, "问题 {s} 的 noul criteria 只允许 true 和 false 两个键，收到 \"{s}\"", .{ name, ck });
                     }
+                    if (ce.value_ptr.* != .string) {
+                        return bad(slot, "问题 {s} 的 noul criteria.{s} 必须是字符串", .{ name, ck });
+                    }
+                }
+                if (cm.count() > 0) {
+                    try out.key("criteria");
+                    try out.value(crit);
                 }
             }
         } else if (std.mem.eql(u8, qType, "choice")) {
@@ -267,6 +293,12 @@ pub fn parseExaDecisions(slot: *Slot, v: util.J, out: *util.Json) Fail!void {
             const cm = objOf(&crit) orelse return bad(slot, "问题 {s} 的 choice criteria 必须是 2–255 个选项的对象", .{name});
             const len = cm.count();
             if (len < 2 or len > 255) return bad(slot, "问题 {s} 的 choice criteria 必须是 2–255 个选项的对象", .{name});
+            var cit = cm.iterator();
+            while (cit.next()) |ce| {
+                if (ce.value_ptr.* != .string) {
+                    return bad(slot, "问题 {s} 的 choice criteria 每个选项的适用条件必须是字符串", .{name});
+                }
+            }
             try out.key("criteria");
             try out.value(crit);
         } else if (std.mem.eql(u8, qType, "score")) {
@@ -276,12 +308,30 @@ pub fn parseExaDecisions(slot: *Slot, v: util.J, out: *util.Json) Fail!void {
                 else => return bad(slot, "问题 {s} 的 score criteria 必须是 2–10 个等级的数组", .{name}),
             };
             if (items.len < 2 or items.len > 10) return bad(slot, "问题 {s} 的 score criteria 必须是 2–10 个等级的数组", .{name});
+            for (items) |it| {
+                if (it != .string) return bad(slot, "问题 {s} 的 score criteria 每一项等级必须是字符串", .{name});
+            }
             try out.key("criteria");
             try out.value(crit);
         } else {
             return bad(slot, "问题 {s} 的 type=\"{s}\" 不是合法值：必须是 noul、choice 或 score", .{ name, qType });
         }
+
+        var crit_len: usize = 0;
+        if (qm.get("criteria")) |crit| {
+            var cj = util.Json.init(gpa);
+            try cj.value(crit);
+            crit_len = util.runeCount(cj.out());
+        }
+        const one_len = util.runeCount(name) + util.runeCount(instructions) + crit_len;
+        if (one_len > 5000) {
+            return bad(slot, "问题 {s} 的名字、instructions 与 criteria 合计最多 5,000 字符，收到 {d}", .{ name, one_len });
+        }
+        total_len += one_len;
         try out.endObject();
+    }
+    if (total_len > 15000) {
+        return bad(slot, "decisions 全部问题的名字、instructions 与 criteria 合计最多 15,000 字符，收到 {d}", .{total_len});
     }
     try out.endObject();
 
@@ -529,10 +579,13 @@ pub fn buildExaSearchBody(slot: *Slot, args: util.J, out: *util.Json) Fail!void 
         try out.string(parsed.category);
     }
     if (try strictOptStr(slot, m, "objective")) |objective| {
+        const olen = util.runeCount(objective);
+        if (olen > 4096) return bad(slot, "objective 最多 4,096 字符，收到 {d}", .{olen});
         try out.key("objective");
         try out.string(objective);
     }
     const exclude_domains = try strictStrList(slot, gpa, m, "excludeDomains");
+    if (exclude_domains.len > 1200) return bad(slot, "excludeDomains 最多 1,200 项，收到 {d} 项", .{exclude_domains.len});
     if (exclude_domains.len > 0) {
         try out.key("excludeDomains");
         try out.beginArray();
@@ -540,6 +593,7 @@ pub fn buildExaSearchBody(slot: *Slot, args: util.J, out: *util.Json) Fail!void 
         try out.endArray();
     }
     const include_domains = try strictStrList(slot, gpa, m, "includeDomains");
+    if (include_domains.len > 1200) return bad(slot, "includeDomains 最多 1,200 项，收到 {d} 项", .{include_domains.len});
     if (include_domains.len > 0) {
         try out.key("includeDomains");
         try out.beginArray();
@@ -861,14 +915,21 @@ fn joinOwned(gpa: std.mem.Allocator, items: []const []const u8, sep: []const u8)
 
 fn getHint(tool: []const u8, key: []const u8) ?[]const u8 {
     if (std.mem.eql(u8, tool, "exa_web_search")) {
-        if (std.mem.eql(u8, key, "category")) return "category 已标记为 legacy：推荐用自然语言描述页面类型（如「官方博客」「研究论文」「新闻」）。若仍需用 category: 语法，支持 company、publication、news、personal site、people";
+        if (std.mem.eql(u8, key, "userLocation")) return "exa_web_search 不接收 userLocation：检索本地化请把城市或地区写进 query，或改在 exa_web_answer 上用 userLocation";
+        if (std.mem.eql(u8, key, "contents")) return "检索正文选项已由后台固定为 highlights：需要逐字全文请用 keenable_web_fetch";
+        if (std.mem.eql(u8, key, "category")) return "category 已标记为 legacy：推荐用自然语言描述页面类型（如「官方博客」「研究论文」「新闻」）。若仍需用 category: 语法，支持 company、publication、news、personal site、financial report、people";
         if (std.mem.eql(u8, key, "startPublishedDate")) return "不支持发布日期过滤：会漏掉没有发布时间的页面。取近期请用 keenable_web_search 的 published_after（支持 7d 这类相对区间），或把时间范围写进 query";
         if (std.mem.eql(u8, key, "endPublishedDate")) return "不支持发布日期过滤：会漏掉没有发布时间的页面。取近期请用 keenable_web_search 的 published_after（支持 7d 这类相对区间），或把时间范围写进 query";
         if (std.mem.eql(u8, key, "moderation")) return "内容过滤已固定关闭";
+        if (std.mem.eql(u8, key, "additionalQueries")) return "additionalQueries 只用于 deep 系列检索，本层只开放 auto 与 lite";
     }
     if (std.mem.eql(u8, tool, "keenable_web_search")) {
         if (std.mem.eql(u8, key, "snippet_max_length")) return "摘要长度已固定，无需设置";
         if (std.mem.eql(u8, key, "published_before")) return "只支持取近期（published_after），不支持发布时间上界";
+        if (std.mem.eql(u8, key, "mode")) return "检索模式未开放：始终按 pro 检索（realtime 是独立计费 SKU）";
+        if (std.mem.eql(u8, key, "moderation")) return "内容审核未开放：默认不审核";
+        if (std.mem.eql(u8, key, "query_time")) return "索引快照时间未开放：只支持 published_after 取近期";
+        if (std.mem.eql(u8, key, "acquired_after") or std.mem.eql(u8, key, "acquired_before")) return "索引收录时间过滤未开放：只支持 published_after";
     }
     if (std.mem.eql(u8, tool, "keenable_web_fetch")) {
         if (std.mem.eql(u8, key, "links")) return "不提供页面链接与图片列表；要发现链接请用检索工具";

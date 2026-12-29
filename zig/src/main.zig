@@ -441,6 +441,75 @@ test "decisions, exclude_domains, formatTopLevelError, extractSingleFetchPage" {
     try std.testing.expectError(error.Fail, tools.parseExaDecisions(s, d_unknown, &j1));
     try std.testing.expect(std.mem.indexOf(u8, s.failure.?.message, "未知字段") != null);
 
+    // Flat single-question object: fields belong under decisions.questions.
+    const d_flat = try util.parseJ(a, "{\"type\":\"noul\",\"instructions\":\"ok?\"}");
+    var dfw = util.Json.init(a);
+    try std.testing.expectError(error.Fail, tools.parseExaDecisions(s, d_flat, &dfw));
+    try std.testing.expect(std.mem.indexOf(u8, s.failure.?.message, "decisions.questions") != null);
+
+    // Question-level checks: name pattern, unknown field, criteria value types, length limits.
+    const d_badname = try util.parseJ(a, "{\"questions\":{\"bad name\":{\"type\":\"noul\",\"instructions\":\"ok?\"}}}");
+    var jbn = util.Json.init(a);
+    try std.testing.expectError(error.Fail, tools.parseExaDecisions(s, d_badname, &jbn));
+    try std.testing.expect(std.mem.indexOf(u8, s.failure.?.message, "问题名") != null);
+
+    const d_qextra = try util.parseJ(a, "{\"questions\":{\"q\":{\"type\":\"noul\",\"instructions\":\"ok?\",\"extra\":1}}}");
+    var jqe = util.Json.init(a);
+    try std.testing.expectError(error.Fail, tools.parseExaDecisions(s, d_qextra, &jqe));
+    try std.testing.expect(std.mem.indexOf(u8, s.failure.?.message, "未知字段") != null);
+
+    const d_noulcrit = try util.parseJ(a, "{\"questions\":{\"q\":{\"type\":\"noul\",\"instructions\":\"ok?\",\"criteria\":[\"a\"]}}}");
+    var jnc = util.Json.init(a);
+    try std.testing.expectError(error.Fail, tools.parseExaDecisions(s, d_noulcrit, &jnc));
+    try std.testing.expect(std.mem.indexOf(u8, s.failure.?.message, "noul criteria") != null);
+
+    const d_choiceval = try util.parseJ(a, "{\"questions\":{\"q\":{\"type\":\"choice\",\"instructions\":\"ok?\",\"criteria\":{\"a\":1,\"b\":\"x\"}}}}");
+    var jcv = util.Json.init(a);
+    try std.testing.expectError(error.Fail, tools.parseExaDecisions(s, d_choiceval, &jcv));
+    try std.testing.expect(std.mem.indexOf(u8, s.failure.?.message, "必须是字符串") != null);
+
+    const d_scoreval = try util.parseJ(a, "{\"questions\":{\"q\":{\"type\":\"score\",\"instructions\":\"ok?\",\"criteria\":[1,2]}}}");
+    var jsv = util.Json.init(a);
+    try std.testing.expectError(error.Fail, tools.parseExaDecisions(s, d_scoreval, &jsv));
+    try std.testing.expect(std.mem.indexOf(u8, s.failure.?.message, "必须是字符串") != null);
+
+    const instr_long = try a.alloc(u8, 5001);
+    @memset(instr_long, 'a');
+    const qlong_json = try a.print("{{\"questions\":{{\"q\":{{\"type\":\"noul\",\"instructions\":\"{s}\"}}}}}}", .{instr_long});
+    const d_qlong = try util.parseJ(a, qlong_json);
+    var jql = util.Json.init(a);
+    try std.testing.expectError(error.Fail, tools.parseExaDecisions(s, d_qlong, &jql));
+    try std.testing.expect(std.mem.indexOf(u8, s.failure.?.message, "5,000") != null);
+
+    // Valid decisions pass through.
+    const d_ok = try util.parseJ(a, "{\"questions\":{\"q\":{\"type\":\"noul\",\"instructions\":\"ok?\"}}}");
+    var jok = util.Json.init(a);
+    try tools.parseExaDecisions(s, d_ok, &jok);
+    try std.testing.expect(std.mem.indexOf(u8, jok.out(), "questions") != null);
+
+    // exa_web_search objective > 4096 rejected before upstream.
+    const obj_long = try a.alloc(u8, 4097);
+    @memset(obj_long, 'b');
+    const obj_json = try a.print("{{\"query\":\"q\",\"objective\":\"{s}\"}}", .{obj_long});
+    const obj_args = try util.parseJ(a, obj_json);
+    var jobj = util.Json.init(a);
+    try std.testing.expectError(error.Fail, tools.buildExaSearchBody(s, obj_args, &jobj));
+    try std.testing.expect(std.mem.indexOf(u8, s.failure.?.message, "4,096") != null);
+
+    // exa_web_search includeDomains > 1200 rejected before upstream.
+    var dom_buf: std.ArrayList(u8) = .empty;
+    try dom_buf.appendSlice(a, "{\"query\":\"q\",\"includeDomains\":[");
+    for (0..1201) |i| {
+        if (i != 0) try dom_buf.append(a, ',');
+        const dom = try a.print("\"d{d}.example\"", .{i});
+        try dom_buf.appendSlice(a, dom);
+    }
+    try dom_buf.appendSlice(a, "]}");
+    const dom_args = try util.parseJ(a, dom_buf.items);
+    var jdom = util.Json.init(a);
+    try std.testing.expectError(error.Fail, tools.buildExaSearchBody(s, dom_args, &jdom));
+    try std.testing.expect(std.mem.indexOf(u8, s.failure.?.message, "1,200") != null);
+
     // decisionPrompt > 5000 runes rejected.
     const long_buf = try a.alloc(u8, 5001);
     @memset(long_buf, 'a');
